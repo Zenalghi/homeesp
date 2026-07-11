@@ -1,0 +1,268 @@
+# =========================================================
+# jkbms_logger.yaml
+# Tujuan : LOGGING DATA MENTAH untuk eksperimen perbandingan
+#          akurasi SOC JK BMS (vendor) vs EKF (tugas akhir).
+#
+# Topik MQTT yang dikirim:
+#   bms_logger/raw    → voltage, current, temperature, soc_jk, capacity_remain
+#   bms_logger/status → status koneksi BLE
+#
+# Broker MQTT : 192.168.230.131:1883 (broker lokal / laptop)
+# Interval kirim : 1 detik
+#
+# CATATAN EKSPERIMEN:
+#   1. Charge baterai PENUH terlebih dahulu (SOC JK BMS = 100%)
+#   2. Flash YAML ini ke ESP32
+#   3. Jalankan mqtt_logger.py di laptop (broker harus berjalan)
+#   4. Lakukan siklus discharge / dinamis sesuai rencana pengujian
+#   5. Hasil CSV akan dipakai untuk:
+#      - menghitung SOC_EKF (via ekf_replayer.py)
+#      - membandingkan SOC_JK vs SOC_EKF → RMSE / MAE
+# =========================================================
+
+substitutions:
+  name: jkbms-logger
+  external_components_source: github://syssi/esphome-jk-bms@main
+  mac_address: 28:D4:1E:26:24:71       # <-- Sesuaikan MAC address JK BMS Anda
+  protocol_version: JK02_32S
+  mqtt_prefix: "bms_logger"            # Prefix topik MQTT khusus eksperimen
+
+# =========================================================
+# INTI ESPHOME
+# =========================================================
+esphome:
+  name: ${name}
+  comment: "JK BMS Logger — SOC Accuracy Experiment"
+
+esp32:
+  board: esp32dev
+  framework:
+    type: arduino
+
+# =========================================================
+# KOMPONEN EKSTERNAL (Library JK BMS)
+# =========================================================
+external_components:
+  - source: ${external_components_source}
+    refresh: 0s
+
+# =========================================================
+# LOGGING — INFO cukup, DEBUG terlalu ramai untuk logger
+# =========================================================
+logger:
+  level: INFO
+
+# =========================================================
+# WIFI — Sambungkan ke jaringan yang sama dengan laptop broker
+# Ganti ssid & password sesuai jaringan Anda!
+# =========================================================
+wifi:
+  ssid: "Re"          # <-- GANTI dengan SSID WiFi Anda
+  password: "12345679"  # <-- GANTI dengan password WiFi Anda
+
+
+captive_portal:
+
+# =========================================================
+# OTA — Untuk flash ulang tanpa kabel
+# =========================================================
+ota:
+  - platform: esphome
+    password: "bmslogger"
+
+# =========================================================
+# MQTT — Kirim ke broker lokal di laptop
+# Pastikan laptop menjalankan broker MQTT (Mosquitto/EMQX)
+# =========================================================
+mqtt:
+  # ESP32 terhubung ke hotspot laptop (192.168.137.1).
+  # Windows memforward port 1883 ke VM Linux (192.168.230.131).
+  # Jalankan dulu di PowerShell Admin:
+  #   netsh interface portproxy add v4tov4 listenaddress=192.168.137.1 listenport=1883 connectaddress=192.168.230.131 connectport=1883
+  broker: 192.168.137.1        # IP hotspot Windows (bukan VM langsung!)
+  port: 1883
+
+# =========================================================
+# BLUETOOTH — Scan pasif, connect ke MAC BMS
+# =========================================================
+esp32_ble_tracker:
+  scan_parameters:
+    active: false
+
+ble_client:
+  - mac_address: ${mac_address}
+    id: client0
+
+jk_bms_ble:
+  - ble_client_id: client0
+    protocol_version: ${protocol_version}
+    throttle: 1s   # Update setiap 1 detik dari BMS
+    id: bms0
+
+# =========================================================
+# SENSOR — Baca data dari JK BMS
+# Semua internal: true karena kita packing sendiri via JSON
+# =========================================================
+sensor:
+  - platform: jk_bms_ble
+    jk_bms_ble_id: bms0
+
+    # --- Voltage & Current (input utama EKF) ---
+    total_voltage:
+      name: "Total Voltage"
+      id: bms_voltage
+      internal: true
+      accuracy_decimals: 4    # Simpan 4 desimal untuk presisi EKF
+
+    current:
+      name: "Current"
+      id: bms_current
+      internal: true
+      accuracy_decimals: 4    # Simpan 4 desimal (discharge = negatif, charge = positif)
+
+    power:
+      name: "Power"
+      id: bms_power
+      internal: true
+
+    # --- Suhu (untuk kompensasi model ECM) ---
+    power_tube_temperature:
+      name: "MOS Temperature"
+      id: bms_mos_temp
+      internal: true
+
+    temperature_sensor_1:
+      name: "Battery Temp 1"
+      id: bms_temp1
+      internal: true
+
+    temperature_sensor_2:
+      name: "Battery Temp 2"
+      id: bms_temp2
+      internal: true
+
+    # --- SOC Bawaan Vendor (yang akan dibandingkan) ---
+    state_of_charge:
+      name: "SOC JK BMS"
+      id: bms_soc_vendor        # SOC bawaan JK BMS (Coulomb Counting internal)
+      internal: true
+
+    capacity_remaining:
+      name: "Capacity Remaining"
+      id: bms_cap_remain
+      internal: true
+
+    # --- Tegangan tiap cell (untuk cek balance & OCV per cell) ---
+    cell_voltage_1:
+      name: "Cell 1"
+      id: cell_v1
+      internal: true
+    cell_voltage_2:
+      name: "Cell 2"
+      id: cell_v2
+      internal: true
+    cell_voltage_3:
+      name: "Cell 3"
+      id: cell_v3
+      internal: true
+    cell_voltage_4:
+      name: "Cell 4"
+      id: cell_v4
+      internal: true
+    cell_voltage_5:
+      name: "Cell 5"
+      id: cell_v5
+      internal: true
+    cell_voltage_6:
+      name: "Cell 6"
+      id: cell_v6
+      internal: true
+    cell_voltage_7:
+      name: "Cell 7"
+      id: cell_v7
+      internal: true
+    cell_voltage_8:
+      name: "Cell 8"
+      id: cell_v8
+      internal: true
+
+# =========================================================
+# BINARY SENSOR — Status koneksi BLE ke BMS
+# =========================================================
+binary_sensor:
+  - platform: jk_bms_ble
+    jk_bms_ble_id: bms0
+    online_status:
+      name: "BMS Online Status"
+      id: bms_online
+      internal: true
+
+# =========================================================
+# INTERVAL — Kirim data ke MQTT setiap 1 detik
+# =========================================================
+interval:
+  - interval: 1s
+    then:
+      - if:
+          condition:
+            binary_sensor.is_on: bms_online
+          then:
+            # -----------------------------------------------
+            # TOPIK UTAMA: bms_logger/raw
+            # Format JSON yang akan disubscribe oleh Python
+            # Berisi semua data yang dibutuhkan untuk:
+            #   1. Logging CSV (timestamp, V, I, T, SOC_vendor)
+            #   2. Re-run EKF di Python (V & I adalah inputnya)
+            # -----------------------------------------------
+            - mqtt.publish_json:
+                topic: "${mqtt_prefix}/raw"
+                # QoS 1 = pastikan pesan terkirim setidaknya 1x
+                qos: 1
+                payload: |-
+                  // ---- Waktu relatif (millis dari boot ESP, bukan Unix timestamp) ----
+                  // Python subscriber akan menambahkan Unix timestamp saat terima
+                  root["esp_ms"] = millis();
+
+                  // ---- Input utama EKF ----
+                  root["voltage"] = id(bms_voltage).has_state() ? id(bms_voltage).state : 0.0;
+                  root["current"] = id(bms_current).has_state() ? id(bms_current).state : 0.0;
+                  root["power"]   = id(bms_power).has_state()   ? id(bms_power).state   : 0.0;
+
+                  // ---- SOC bawaan vendor (yang akan dibandingkan dgn EKF) ----
+                  root["soc_jk"] = id(bms_soc_vendor).has_state() ? id(bms_soc_vendor).state : -1.0;
+                  root["cap_remain_ah"] = id(bms_cap_remain).has_state() ? id(bms_cap_remain).state : 0.0;
+
+                  // ---- Suhu baterai & MOS ----
+                  root["temp_mos"]  = id(bms_mos_temp).has_state() ? id(bms_mos_temp).state : 0.0;
+                  root["temp_bat1"] = id(bms_temp1).has_state()    ? id(bms_temp1).state    : 0.0;
+                  root["temp_bat2"] = id(bms_temp2).has_state()    ? id(bms_temp2).state    : 0.0;
+
+                  // ---- Tegangan per cell ----
+                  JsonArray cv = root.createNestedArray("cell_v");
+                  cv.add(id(cell_v1).has_state() ? id(cell_v1).state : 0.0);
+                  cv.add(id(cell_v2).has_state() ? id(cell_v2).state : 0.0);
+                  cv.add(id(cell_v3).has_state() ? id(cell_v3).state : 0.0);
+                  cv.add(id(cell_v4).has_state() ? id(cell_v4).state : 0.0);
+                  cv.add(id(cell_v5).has_state() ? id(cell_v5).state : 0.0);
+                  cv.add(id(cell_v6).has_state() ? id(cell_v6).state : 0.0);
+                  cv.add(id(cell_v7).has_state() ? id(cell_v7).state : 0.0);
+                  cv.add(id(cell_v8).has_state() ? id(cell_v8).state : 0.0);
+
+            # -----------------------------------------------
+            # TOPIK STATUS: bms_logger/status
+            # -----------------------------------------------
+            - mqtt.publish_json:
+                topic: "${mqtt_prefix}/status"
+                qos: 0
+                payload: |-
+                  root["ble_connected"] = true;
+                  root["esp_ms"] = millis();
+
+          # Jika BLE terputus, kirim status offline
+          else:
+            - mqtt.publish_json:
+                topic: "${mqtt_prefix}/status"
+                qos: 0
+                payload: |-
+                  root["ble_connected"] = false;
+                  root["esp_ms"] = millis();
